@@ -1,0 +1,26 @@
+Copyright (c) 2026 e-bees. Todos os direitos reservados.
+
+Este repositório distribui as Actions do GitHub e os releases assinados da CLI do Sentomaru. Ele não contém o
+código-fonte do produto.
+
+O conteúdo fica visível publicamente só para que os clientes possam auditar o que roda no CI deles. Visibilidade não
+é licença. Usar, executar, copiar ou referenciar estes arquivos num workflow é permitido somente a clientes com
+contrato vigente com o Sentomaru e somente para integrar os seus próprios aplicativos ao Sentomaru, nos termos desse
+contrato. É proibido redistribuir, modificar para outro fim, sublicenciar ou usar estes arquivos com outro serviço.
+
+O conteúdo é fornecido "no estado em que se encontra", sem garantia de qualquer tipo, além do que o contrato do
+cliente disser.
+
+---
+
+Copyright (c) 2026 e-bees. All rights reserved.
+
+This repository distributes the GitHub Actions and the signed releases of the Sentomaru CLI. It contains no product
+source code.
+
+The content is publicly visible only so that customers can audit what runs in their CI. Visibility is not a license.
+Using, running, copying or referencing these files in a workflow is permitted only to customers with a current
+Sentomaru agreement, and only to integrate their own applications with Sentomaru under that agreement.
+Redistribution, modification for another purpose, sublicensing, or use with any other service is prohibited.
+
+The content is provided "as is", without warranty of any kind, beyond what the customer's agreement states.

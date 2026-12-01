@@ -1,0 +1,171 @@
+# Sentomaru Shield para GitHub Actions
+
+[English](README.en.md)
+
+Proteja, registre e ateste o build Android do seu app com o Sentomaru em um passo. Nenhum segredo do Sentomaru fica
+no seu repositório: o job prova quem é com o token OIDC do próprio GitHub, e o Sentomaru devolve uma credencial curta,
+válida só para o escopo cadastrado.
+
+## Antes do primeiro build
+
+1. No Console do Sentomaru, aba Shield do escopo, use "Conectar repositório GitHub" com a organização, o repositório
+   e o Environment do job. Nenhum token é mostrado nem copiado.
+2. O escopo precisa de um perfil de proteção. Por padrão a Action usa o perfil `default` do escopo, guardado no
+   servidor. Quem prefere revisar o perfil por pull request aponta `profile:` para um arquivo do repositório.
+
+## Um passo
+
+```yaml
+permissions:
+  contents: read
+  id-token: write       # OIDC: a credencial do Sentomaru sem segredo guardado
+  attestations: write   # atestação do GitHub com o SBOM
+
+steps:
+  # ... o seu build, que gera o APK ou o AAB ...
+  - uses: e-bees-dev/sentomaru-shield@<sha-do-commit>   # v1
+    with:
+      scope: minha-org/meu-app/prod
+      app-file: build/app/outputs/flutter-apk/app-release.apk
+      signing: private
+```
+
+Fixe a Action pelo SHA do commit, nunca pela tag. A tag `v1` é só para você saber qual SHA usar.
+
+## O SDK, sem token do GitHub
+
+O SDK Android e o plugin Flutter do Sentomaru ficam no AWS CodeArtifact. O passo `sdk`, antes do seu build, lê os dois
+com o token OIDC do próprio job e um papel de leitura que o Sentomaru cria para o seu repositório (o ARN vem no
+cadastro). Nenhum token pessoal nem segredo fica no seu repositório.
+
+```yaml
+permissions:
+  contents: read
+  id-token: write
+
+steps:
+  - uses: e-bees-dev/sentomaru-shield/sdk@<sha-do-commit>   # v1
+    with:
+      aws-role: <ARN do papel de leitura do seu repositório>
+      mode: flutter        # ou android
+  # ... o seu build ...
+  - uses: e-bees-dev/sentomaru-shield@<sha-do-commit>
+    with: { scope: minha-org/meu-app/prod, app-file: build/app/outputs/flutter-apk/app-release.apk }
+```
+
+- **`mode: flutter`.** O passo baixa o conjunto assinado do SDK, confere a assinatura com a chave de release fixada
+  nesta versão da Action e só então põe o plugin em `.sentomaru/sentomaru_flutter` (entrada `plugin-dir`) e o SDK
+  Android onde o plugin o procura. No `pubspec.yaml`, `sentomaru_flutter: { path: .sentomaru/sentomaru_flutter }`, e a
+  pasta no `.gitignore`. Nenhum token fica no ambiente do job.
+- **`mode: android`.** O passo exporta `SENTOMARU_SDK_MAVEN_URL` e `SENTOMARU_SDK_MAVEN_TOKEN` (mascarado, só leitura,
+  válido por uma hora) para o repositório Maven do seu `settings.gradle.kts`:
+
+  ```kotlin
+  dependencyResolutionManagement {
+      repositories {
+          google()
+          mavenCentral()
+          System.getenv("SENTOMARU_SDK_MAVEN_URL")?.let { feed ->
+              exclusiveContent {
+                  forRepository {
+                      maven {
+                          url = uri(feed)
+                          credentials { username = "aws"; password = System.getenv("SENTOMARU_SDK_MAVEN_TOKEN") }
+                      }
+                  }
+                  filter { includeGroup("br.com.ebees.sentomaru") }
+              }
+          }
+      }
+  }
+  ```
+
+O runner precisa da AWS CLI, que os runners hospedados do GitHub já têm.
+
+## Os três modos de assinatura
+
+- **`private`, o padrão.** A Action devolve o artefato protegido sem assinatura, em `outputs.protected-file`. Você
+  assina com o passo que já usa hoje e registra o digest final com o segundo passo, `declare`. A sua chave nunca passa
+  pelo Sentomaru.
+
+  ```yaml
+  - uses: e-bees-dev/sentomaru-shield@<sha>
+    id: shield
+    with:
+      scope: minha-org/meu-app/prod
+      app-file: app-release.apk
+  - name: Assinar (o seu passo de sempre)
+    run: apksigner sign --ks "$KEYSTORE" --out app-signed.apk "${{ steps.shield.outputs.protected-file }}"
+  - uses: e-bees-dev/sentomaru-shield/declare@<sha>
+    with:
+      app-file: app-signed.apk
+  ```
+
+- **`keystore`.** A Action reassina no mesmo job que constrói e protege, e já declara o build. A keystore entra pelo
+  `env` do passo, em base64, e as senhas também:
+
+  ```yaml
+  - uses: e-bees-dev/sentomaru-shield@<sha>
+    with:
+      scope: minha-org/meu-app/prod
+      app-file: app-release.apk
+      signing: keystore
+      key-alias: release
+    env:
+      SENTOMARU_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+      SENTOMARU_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      SENTOMARU_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}   # só se a chave tiver senha própria
+  ```
+
+  A Action primeiro roda o protect em dry run, sem credencial e sem chave. Só depois dele e do portão de política ela
+  grava a keystore, uma vez, num diretório só seu (permissão 600) dentro do diretório temporário do runner. Em seguida
+  protege e assina, e um passo com `if: always()` sobrescreve e apaga o arquivo, mesmo se algo falhar ou o job for
+  cancelado. Nenhum passo imprime a chave. Não use um job separado para o dry run: a chave não deve ir de um job para
+  outro. A entrada `keystore:` (um arquivo preparado por um passo seu) continua aceita, mas esse arquivo é seu para
+  apagar.
+- **`play`.** Para a Play App Signing: entrada AAB, saída AAB protegido, e o build declarado com o certificado da Play
+  (`play-cert-sha256:`, em Play Console, Integridade do app). A chave de assinatura do app fica com o Google e nunca
+  passa pelo CI. Sem chave nenhuma, o AAB sai sem assinatura, e você o assina com a chave de upload no seu passo de
+  sempre. Com `key-alias:` e `SENTOMARU_KEYSTORE_B64` da chave de **upload**, a Action assina o AAB no mesmo job, com
+  o mesmo cuidado do modo `keystore`.
+
+### Limites do modo `play`
+
+- A Play recusa AAB sem assinatura: alguma chave de upload assina o arquivo, no seu passo ou na Action. A chave de
+  upload pode ser trocada pela Play Console se vazar; a de assinatura do app, não.
+- O digest declarado é o do AAB que a Action produziu. Os APKs que a Play gera e entrega ao aparelho têm outros
+  digests; o que liga o build ao aparelho é o certificado da Play declarado.
+- A Action não envia nada à Play.
+- A proteção pós-build de AAB está provada em testes e em dry run num app de laboratório, ainda não num aparelho com a
+  CLI atual. A do APK está.
+
+## O que a Action faz
+
+1. Baixa a CLI e as ferramentas deste release e confere a atestação do GitHub contra a identidade deste repositório
+   (o workflow de release, a branch main e um runner hospedado). Sem a atestação, nada roda.
+2. Lê o perfil de proteção do escopo, ou o arquivo indicado.
+3. Gera o SBOM CycloneDX (dependências Gradle e pacotes pub), ou usa o `sbom:` que você já tem.
+4. Roda o portão de política: perfil válido, SBOM válido e nenhuma vulnerabilidade conhecida acima de `min-severity`.
+5. Roda `sentomaru protect` em dry run, sem credencial e sem chave, e depois a execução real, com a corrida registrada
+   no escopo e a assinatura no mesmo passo (modos `keystore` e `play` com chave de upload).
+6. Declara o build no registro do Shield e envia o SBOM (no modo `private`, o passo `declare` faz isso depois).
+7. Emite a atestação do GitHub do artefato com o SBOM, que qualquer um confere com `gh attestation verify`.
+
+## Saídas
+
+| Saída | O que é |
+|---|---|
+| `protected-file` | O artefato protegido (sem assinatura no modo `private`, e no `play` sem chave de upload) |
+| `build-id` | O id do build no registro do Shield (vazio no `private` até o `declare`) |
+| `profile-digest` | O SHA-256 do perfil de proteção aplicado |
+| `sbom-file` | O SBOM declarado |
+
+## Sem GitHub, ou sem atestação
+
+A atestação é o padrão. Para conferir a CLI pela chave de release, informe `release-key-sha256:` com o SHA-256 da
+chave pública publicada pelo Sentomaru, obtido por outro canal. Fora do GitHub Actions, use a CLI direto, com
+`SENTOMARU_BUILDER_TOKEN` e `SENTOMARU_API` no ambiente.
+
+## Licença
+
+A definir. Veja [LICENSE](LICENSE).

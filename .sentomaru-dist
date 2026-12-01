@@ -1,0 +1,3 @@
+Marcador do repositório público de distribuição (e-bees-dev/sentomaru-shield).
+Com ele, as Actions baixam as ferramentas do release (sentomaru-shield-tools-<versão>.tar.gz) e só as usam depois de
+conferir a atestação do GitHub; sem ele (monorepo ou sentomaru-sdk), usam ../../tools do próprio checkout.
