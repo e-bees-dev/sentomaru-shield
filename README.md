@@ -8,8 +8,12 @@ válida só para o escopo cadastrado.
 
 ## Antes do primeiro build
 
-1. No Console do Sentomaru, aba Shield do escopo, use "Conectar repositório GitHub" com a organização, o repositório
-   e o Environment do job. Nenhum token é mostrado nem copiado.
+1. No Console do Sentomaru, aba Shield do escopo, o SuperAdmin usa "Conectar CI", escolhe GitHub Actions e gera um
+   código de pareamento, de uso único. Você não digita organização, repositório nem ID: no primeiro run a Action troca
+   o código e o token OIDC do job pela conexão do repositório com o escopo. Nenhum token é mostrado nem copiado.
+   Cole o código na entrada `pair:` (veja abaixo). O código vale uma vez e tem prazo, mostrado no Console. A conexão
+   fica presa ao repositório e ao Environment do job que fizer o primeiro run: o job precisa de um `environment:`.
+   Depois do primeiro run o código não é mais usado, e deixá-lo no workflow é inofensivo.
 2. O escopo precisa de um perfil de proteção. Por padrão a Action usa o perfil `default` do escopo, guardado no
    servidor. Quem prefere revisar o perfil por pull request aponta `profile:` para um arquivo do repositório.
 
@@ -28,9 +32,22 @@ steps:
       scope: minha-org/meu-app/prod
       app-file: build/app/outputs/flutter-apk/app-release.apk
       signing: private
+      pair: XXXXX-XXXXX-XXXXX-XXXXX   # o código do Console; só o primeiro run precisa
 ```
 
 Fixe a Action pelo SHA do commit, nunca pela tag. A tag `v1` é só para você saber qual SHA usar.
+
+A entrada `pair:` existe a partir do release desta Action que traz a CLI 0.6.5. No release anterior (CLI 0.6.4) a
+conexão é feita no Console pelo formulário "Conectar repositório GitHub", com a organização, o repositório e o
+Environment do job.
+
+Dois avisos para o primeiro run:
+
+- **O passo do SBOM usa a rede.** Ele roda o Gradle do seu projeto com o plugin CycloneDX, que o Gradle baixa do portal
+  de plugins quando o cache está frio. Num runner sem saída de rede, gere o SBOM no seu build e passe o arquivo em
+  `sbom:`.
+- **App sem nenhuma dependência reprova o portão** (`sbom-no-components`). Um SBOM vazio nunca é aprovado, porque nada
+  foi conferido. Um app criado pelo modelo do Android Studio já traz dependências e não cai nisso.
 
 ## O SDK, sem token do GitHub
 
@@ -168,4 +185,6 @@ chave pública publicada pelo Sentomaru, obtido por outro canal. Fora do GitHub 
 
 ## Licença
 
-A definir. Veja [LICENSE](LICENSE).
+Proprietária. O conteúdo é público para que você possa auditar o que roda no seu CI, mas usar, executar ou referenciar
+estes arquivos só é permitido a clientes com contrato vigente com o Sentomaru. O texto completo está em
+[LICENSE](LICENSE).

@@ -8,8 +8,13 @@ that is valid only for the connected scope.
 
 ## Before the first build
 
-1. In the Sentomaru Console, Shield tab of the scope, use "Connect GitHub repository" with the organization, the
-   repository and the job's Environment. No token is shown or copied.
+1. In the Sentomaru Console, Shield tab of the scope, the SuperAdmin uses "Connect CI", picks GitHub Actions and
+   generates a single-use pairing code. You type no organization, repository or ID: on the first run the Action
+   exchanges the code and the job's OIDC token for the connection between the repository and the scope. No token is
+   shown or copied. Put the code in the `pair:` input (see below). The code works once and expires at the time the
+   Console shows. The connection is bound to the repository and to the Environment of the job that makes the first
+   run: the job needs an `environment:`. After the first run the code is no longer used, and leaving it in the
+   workflow is harmless.
 2. The scope needs a protection profile. By default the Action uses the scope's `default` profile, kept on the server.
    If you prefer to review the profile through pull requests, point `profile:` to a file in your repository.
 
@@ -28,9 +33,22 @@ steps:
       scope: my-org/my-app/prod
       app-file: build/app/outputs/flutter-apk/app-release.apk
       signing: private
+      pair: XXXXX-XXXXX-XXXXX-XXXXX   # the code from the Console; only the first run needs it
 ```
 
 Pin the Action by commit SHA, never by tag. The `v1` tag only tells you which SHA to use.
+
+The `pair:` input exists from the release of this Action that ships CLI 0.6.5. In the previous release (CLI 0.6.4)
+the connection is made in the Console with the "Connect GitHub repository" form: organization, repository and the
+job's Environment.
+
+Two warnings for the first run:
+
+- **The SBOM step uses the network.** It runs your project's Gradle with the CycloneDX plugin, which Gradle downloads
+  from the Plugin Portal on a cold cache. On a runner without network access, generate the SBOM in your build and pass
+  the file in `sbom:`.
+- **An app with no dependencies at all fails the gate** (`sbom-no-components`). An empty SBOM never passes, because
+  nothing was checked. An app created from the Android Studio template already has dependencies and does not hit this.
 
 ## The SDK, without a GitHub token
 
@@ -167,4 +185,5 @@ directly with `SENTOMARU_BUILDER_TOKEN` and `SENTOMARU_API` in the environment.
 
 ## License
 
-To be decided. See [LICENSE](LICENSE).
+Proprietary. The content is public so that you can audit what runs in your CI, but using, running or referencing these
+files is permitted only to customers with a current Sentomaru agreement. The full text is in [LICENSE](LICENSE).
