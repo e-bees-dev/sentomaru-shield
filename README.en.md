@@ -156,6 +156,56 @@ The runner needs the AWS CLI, which GitHub-hosted runners already have.
 - Post-build protection of an AAB is proven in tests and in a dry run on a laboratory app, not yet on a device with the
   current CLI. The APK one is.
 
+## Pull request check (`mode: check`)
+
+A pull request job has no Environment and no Sentomaru credential. With `mode: check` the Action requests no OIDC
+token, needs no `environment:` and does not call the Sentomaru API: it only runs `sentomaru protect --dry-run` and the
+policy gate. Nothing is protected, signed, declared or attested.
+
+```yaml
+permissions:
+  contents: read      # no id-token and no attestations
+
+steps:
+  # ... your debug build, which produces the APK or the AAB ...
+  - uses: e-bees-dev/sentomaru-shield@<commit-sha>
+    id: shield
+    with:
+      scope: my-org/my-app/dev
+      app-file: app/build/outputs/bundle/debug/app-debug.aab
+      mode: check
+      gate-mode: warn
+      dry-run-profile: .sentomaru/protect-profile.json
+  - uses: actions/upload-artifact@<sha>
+    if: always()
+    with:
+      name: sentomaru-check
+      path: |
+        ${{ steps.shield.outputs.dry-run-report }}
+        ${{ steps.shield.outputs.policy-report }}
+```
+
+- **`mode`**: `protect` (default, the usual behaviour) or `check`.
+- **`dry-run-profile`**: a protection profile file of the repository. Only used in `mode: check`, where it is required:
+  the dry run and the gate read this file and nothing is fetched from the server. In `mode: protect` it is ignored and
+  `profile:` applies.
+- **APK or AAB, debug builds included.** `check` signs nothing: `signing`, `keystore`, `key-alias`, the keystore in
+  `SENTOMARU_KEYSTORE_B64` and `pair` are ignored.
+- **SBOM.** The gate needs an SBOM: the Action generates it on the runner with `sentomaru sbom` (or uses the `sbom:`
+  you give). It is not sent to Sentomaru.
+- **`gate-mode`**: `enforce` (default) fails the step when the gate finds something. With `warn`, the findings
+  (vulnerable dependency, expired exception, an SBOM with no components or with components without a package URL) go
+  to the job summary and as warning annotations, and the step exits 0. If the gate cannot run, because its
+  dependencies did not install or OSV did not answer, `warn` also exits 0, with a warning and the reason in the
+  summary; in `enforce` that fails, because a gate that did not run is not a passed gate. A CLI error (invalid
+  profile, missing artifact) fails in both modes. `gate-mode` applies to `mode: protect` as well.
+- **Reports.** The dry run report is at `<out>/dry-run/report.json` and the gate report at
+  `<out>/policy/policy-report.json` (`out`, default `build/sentomaru`). They are written whenever the step gets to
+  produce them, also when the gate finds something or a later step fails. The outputs `dry-run-report` and
+  `policy-report` carry both paths, for `upload-artifact` with `if: always()`, as in the example.
+
+On pushes to the main branch, use the usual mode (`mode: protect`, with `id-token: write` and the Environment).
+
 ## What the Action does
 
 1. Downloads the CLI and the tools of this release and checks their GitHub attestation against this repository's
@@ -175,7 +225,10 @@ The runner needs the AWS CLI, which GitHub-hosted runners already have.
 | `protected-file` | The protected artifact (unsigned in `private` mode, and in `play` without an upload key) |
 | `build-id` | The build id in the Shield registry (empty in `private` until `declare`) |
 | `profile-digest` | SHA-256 of the protection profile applied |
-| `sbom-file` | The declared SBOM |
+| `outcome` | `protected` (the protect wrote an artifact) or `verified` (the profile only checks: nothing was applied) |
+| `sbom-file` | The declared SBOM (in `mode: check`, the SBOM the gate read, not sent) |
+| `dry-run-report` | The path of `<out>/dry-run/report.json`, when the dry run wrote it (also on failure) |
+| `policy-report` | The path of `<out>/policy/policy-report.json`, when the gate wrote it (also with findings) |
 
 ## Without GitHub, or without attestations
 

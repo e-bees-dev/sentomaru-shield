@@ -31,6 +31,13 @@
 # no key file exists in the job; the openbao-* inputs carry no secret (address, role, mount/key, the PUBLIC certificate of
 # the key). AAB only (an APK is refused); the runner must reach your OpenBao over HTTPS. No key is ever echoed.
 #
+# Pull request check (`mode: check`): no OIDC token, no Environment, no Sentomaru credential and no call to the
+# Sentomaru API. Only `sentomaru protect --dry-run` with the repository profile of `dry-run-profile`, a local SBOM and the
+# policy gate run; nothing is declared, signed, protected or attested, and the signing/keystore/pair inputs are ignored.
+# With `gate-mode: warn` the gate reports its findings (job summary and warning annotations) and does not fail the step;
+# a CLI error still fails. The reports stay at <out>/dry-run/report.json and <out>/policy/policy-report.json (outputs
+# dry-run-report and policy-report), also when the gate finds something or a later step fails.
+#
 # This file is copied byte for byte to the public distribution repository (distribution/sentomaru-shield/action.yml); the
 # copy has a `.sentomaru-dist` marker and downloads the tools from its release instead of reading ../../tools.
 name: Sentomaru Shield
@@ -42,6 +49,26 @@ inputs:
   scope:
     description: The Sentomaru scope, org/app/env (for example ebees/ecommerce/hml)
     required: true
+  mode:
+    description: >-
+      protect (default: the registered protect, declare and attest, with the CI credential) | check (pull requests: only
+      `protect --dry-run` with dry-run-profile and the policy gate; no OIDC token, no Environment, no Sentomaru API, nothing
+      declared, signed or attested; the signing, keystore and pair inputs are ignored)
+    required: false
+    default: protect
+  dry-run-profile:
+    description: >-
+      mode: check only (required there). Path of a protect-profile v1 file of the repository, read by the dry run and by
+      the policy gate. Ignored in mode: protect, where `profile` applies.
+    required: false
+    default: ""
+  gate-mode:
+    description: >-
+      enforce (default: a policy finding fails the step) | warn (findings go to the job summary and warning annotations
+      and the step exits 0; a gate that could not run, because its dependencies did not install or OSV did not answer, is
+      a warning too). A CLI error (invalid profile, missing artifact) fails in both.
+    required: false
+    default: enforce
   app-file:
     description: The built APK or AAB to protect
     required: true
@@ -144,7 +171,7 @@ inputs:
     required: false
     default: ""
   out:
-    description: Working directory for the outputs and reports
+    description: Working directory for the outputs and reports (<out>/dry-run/report.json, <out>/policy/policy-report.json)
     required: false
     default: build/sentomaru
 outputs:
@@ -161,11 +188,17 @@ outputs:
     description: Id of the build record in the Shield registry (empty in private mode until the declare action runs)
     value: ${{ steps.declare.outputs.build-id }}
   profile-digest:
-    description: SHA-256 of the protect profile applied (the server's profile, or the repository file)
-    value: ${{ steps.profile.outputs.sha256 }}
+    description: SHA-256 of the protect profile applied (the server's profile, or the repository file; in mode check, dry-run-profile)
+    value: ${{ steps.profile.outputs.sha256 || steps.check-profile.outputs.sha256 }}
   sbom-file:
-    description: The SBOM declared (CycloneDX JSON)
+    description: The SBOM declared (CycloneDX JSON); in mode check, the SBOM the gate read (never sent)
     value: ${{ steps.sbom.outputs.file }}
+  dry-run-report:
+    description: Path of the dry run report (<out>/dry-run/report.json), set whenever the dry run wrote it, also on failure
+    value: ${{ steps.dry-run.outputs.report }}
+  policy-report:
+    description: Path of the policy gate report (<out>/policy/policy-report.json), set whenever the gate wrote it, also on findings
+    value: ${{ steps.gate.outputs.report }}
 runs:
   using: composite
   steps:
@@ -175,6 +208,9 @@ runs:
       env:
         SCOPE: ${{ inputs.scope }}
         APP: ${{ inputs.app-file }}
+        MODE: ${{ inputs.mode }}
+        GATE_MODE: ${{ inputs.gate-mode }}
+        DRY_RUN_PROFILE: ${{ inputs.dry-run-profile }}
         SIGNING: ${{ inputs.signing }}
         KEYSTORE: ${{ inputs.keystore }}
         KEY_ALIAS: ${{ inputs.key-alias }}
@@ -192,6 +228,21 @@ runs:
         [[ "$SCOPE" =~ ^[a-z0-9_-]{2,32}/[a-z0-9_-]{2,32}/[a-z0-9_-]{2,32}$ ]] || { echo "::error::scope must be org/app/env"; exit 2; }
         [[ -f "$APP" ]] || { echo "::error::app-file not found: $APP"; exit 2; }
         [[ "$CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::cli-version must be x.y.z"; exit 2; }
+        [[ "${GATE_MODE:-enforce}" == enforce || "$GATE_MODE" == warn ]] || { echo "::error::gate-mode must be enforce or warn"; exit 2; }
+        case "${MODE:-protect}" in
+          protect)
+            [[ -z "${DRY_RUN_PROFILE:-}" ]] || echo "::notice::dry-run-profile is ignored in mode: protect (the profile input applies)" ;;
+          check)
+            # Pull request check: no credential, no key, no API. The signing, keystore and pair inputs are ignored, and no
+            # step of this mode asks for the OIDC token.
+            [[ -n "${DRY_RUN_PROFILE:-}" ]] || { echo "::error::mode: check needs dry-run-profile (a protect-profile v1 file of the repository)"; exit 2; }
+            [[ -f "$DRY_RUN_PROFILE" ]] || { echo "::error::dry-run-profile not found: $DRY_RUN_PROFILE"; exit 2; }
+            [[ "$APP" == *.apk || "$APP" == *.aab ]] || { echo "::error::mode: check takes an APK or an AAB"; exit 2; }
+            mkdir -p "$OUT"
+            { echo "out=$(cd "$OUT" && pwd)"; echo "key-source="; } >> "$GITHUB_OUTPUT"
+            exit 0 ;;
+          *) echo "::error::mode must be protect or check"; exit 2 ;;
+        esac
         # The signing key, if any: SENTOMARU_KEYSTORE_B64 (step env, written once by the "Signing key" step) or the
         # keystore input (a file). Only presence is tested here; the value is never printed.
         key=""
@@ -310,7 +361,7 @@ runs:
 
     - name: Connect the CI (pairing code, first run only)
       id: ci-login
-      if: inputs.pair != ''
+      if: inputs.mode != 'check' && inputs.pair != ''
       shell: bash
       env:
         LAUNCHER: ${{ steps.cli.outputs.launcher }}
@@ -326,6 +377,7 @@ runs:
 
     - name: Protect profile
       id: profile
+      if: inputs.mode != 'check'
       shell: bash
       env:
         LAUNCHER: ${{ steps.cli.outputs.launcher }}
@@ -347,20 +399,37 @@ runs:
         id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["profileId"])' "$file")
         { echo "file=$file"; echo "sha256=$sha"; echo "shield-id=${SHIELD_PROFILE:-$id}"; } >> "$GITHUB_OUTPUT"
 
+    - name: Dry-run profile (mode check, repository file)
+      id: check-profile
+      if: inputs.mode == 'check'
+      shell: bash
+      env:
+        PROFILE: ${{ inputs.dry-run-profile }}
+      run: |
+        set -euo pipefail
+        # Only the repository file: nothing is read from the server, no credential. The dry run and the policy gate
+        # both read it.
+        [[ -f "$PROFILE" ]] || { echo "::error::dry-run-profile not found: $PROFILE"; exit 2; }
+        { echo "file=$PROFILE"; echo "sha256=$(sha256sum "$PROFILE" | cut -d' ' -f1)"; } >> "$GITHUB_OUTPUT"
+
     - name: Dry run (no credential, no key)
       id: dry-run
       shell: bash
       env:
         LAUNCHER: ${{ steps.cli.outputs.launcher }}
         APP: ${{ inputs.app-file }}
-        PROFILE: ${{ steps.profile.outputs.file }}
+        PROFILE: ${{ steps.profile.outputs.file || steps.check-profile.outputs.file }}
         OUT: ${{ steps.inputs.outputs.out }}
       run: |
         set -euo pipefail
         # The plan of every control on this artifact, before a run is opened on the API and before the key exists on
         # disk. It replaces the dry-run job of the old two-job pipelines (atrito A11).
         rm -rf "$OUT/dry-run" && mkdir -p "$OUT/dry-run"
-        "$LAUNCHER" protect --dry-run --input "$APP" --profile "$PROFILE" --sign none --out "$OUT/dry-run" > /dev/null
+        code=0
+        "$LAUNCHER" protect --dry-run --input "$APP" --profile "$PROFILE" --sign none --out "$OUT/dry-run" > /dev/null || code=$?
+        # The report path goes out whenever the CLI wrote it, also when it failed (output dry-run-report).
+        if [[ -f "$OUT/dry-run/report.json" ]]; then echo "report=$OUT/dry-run/report.json" >> "$GITHUB_OUTPUT"; fi
+        exit "$code"
 
     - name: SBOM
       id: sbom
@@ -381,31 +450,78 @@ runs:
         fi
 
     - name: Policy gate (profile, SBOM, OSV)
+      id: gate
       shell: bash
       env:
         ROOT: ${{ steps.tools.outputs.root }}
-        PROFILE: ${{ steps.profile.outputs.file }}
-        PROFILE_SHA256: ${{ steps.profile.outputs.sha256 }}
+        PROFILE: ${{ steps.profile.outputs.file || steps.check-profile.outputs.file }}
+        PROFILE_SHA256: ${{ steps.profile.outputs.sha256 || steps.check-profile.outputs.sha256 }}
         SBOM: ${{ steps.sbom.outputs.file }}
         MIN: ${{ inputs.min-severity }}
+        GATE_MODE: ${{ inputs.gate-mode }}
         OUT: ${{ steps.inputs.outputs.out }}
       run: |
         set -euo pipefail
+        report="$OUT/policy/policy-report.json"
+        rm -f "$report"
+        # gate-mode warn: a gate that could not run (dependencies not installed, OSV not answering) is a warning with the
+        # reason in the summary, and the step exits 0. In enforce it fails, as before: a gate that did not run is no pass.
+        not_run() {
+          [[ "${GATE_MODE:-enforce}" == warn ]] || return 0
+          echo "::warning::policy-gate-not-run:$1 (gate-mode: warn; nothing was checked)"
+          { echo "### Portão de política: não rodou (gate-mode: warn)"; echo
+            echo "- Motivo: \`$1\`. Nada foi conferido; no \`gate-mode: enforce\` isto reprova o passo."; } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+        }
         venv="$RUNNER_TEMP/sentomaru-policy-gate-$GITHUB_RUN_ID-$RANDOM"
-        python3 -m venv "$venv"
+        python3 -m venv "$venv" || { c=$?; not_run dependencies-not-installed; exit "$c"; }
         "$venv/bin/python" -m pip install -q --disable-pip-version-check --require-hashes \
-          -r "$ROOT/tools/devsecops/policy-gate.requirements.lock"
+          -r "$ROOT/tools/devsecops/policy-gate.requirements.lock" || { c=$?; not_run dependencies-not-installed; exit "$c"; }
         code=0
         "$venv/bin/python" "$ROOT/tools/devsecops/policy_gate.py" --profile "$PROFILE" --profile-sha256 "$PROFILE_SHA256" \
           --sbom "$SBOM" --out "$OUT/policy" --min-severity "$MIN" --osv-api || code=$?
+        # The report path goes out whenever the gate wrote it, findings or not (output policy-report).
+        if [[ -f "$report" ]]; then echo "report=$report" >> "$GITHUB_OUTPUT"; fi
         if [[ "$code" != 0 ]]; then
-          decided=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("code") or "")' "$OUT/policy/policy-report.json" 2>/dev/null | tr -cd 'a-z-' || true)
+          decided=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("code") or "")' "$report" 2>/dev/null | tr -cd 'a-z-' || true)
+          if [[ "${GATE_MODE:-enforce}" == warn ]]; then
+            # Exit codes of contracts/devsecops/policy-gate-v1.md: 4 (SBOM) and 5 (vulnerable dependency, expired
+            # exception) are policy findings, reported and not failed; 6 is the vulnerability database (OSV) not
+            # answering. 1 (internal), 2 (usage) and 3 (invalid profile) are errors and still fail.
+            case "$code" in
+              4|5)
+                python3 - "$report" "$GITHUB_STEP_SUMMARY" <<'PY'
+        import json, sys
+        def esc(s):  # workflow command data: no new command can start inside the message
+            return str(s).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        def cell(s):
+            return str(s).replace("|", "/").replace("`", "'").replace("\r", " ").replace("\n", " ")
+        r = json.load(open(sys.argv[1]))
+        findings = ((r.get("checks") or {}).get("vulnerabilities") or {}).get("findings") or []
+        for e in r.get("errors") or []:
+            print(f"::warning::policy-gate:{esc(e.get('code'))} (gate-mode: warn): {esc(e.get('detail'))}")
+        for f in findings:
+            print(f"::warning::policy-gate finding {esc(f.get('id'))} ({esc(f.get('severity'))}), gate-mode: warn")
+        with open(sys.argv[2], "a") as s:
+            s.write("### Portão de política: achados (gate-mode: warn, o passo não reprovou)\n\n")
+            for e in r.get("errors") or []:
+                s.write(f"- `{cell(e.get('code'))}`: {cell(e.get('detail'))}\n")
+            if findings:
+                s.write("\n| Aviso | Severidade | Componente |\n|---|---|---|\n")
+                for f in findings:
+                    s.write(f"| {cell(f.get('id'))} | {cell(f.get('severity'))} | `{cell(f.get('component'))}` |\n")
+            s.write("\nRelatório completo: `" + cell(sys.argv[1]) + "` (saída `policy-report`).\n")
+        PY
+                exit 0 ;;
+              6) not_run "${decided:-vuln-db-unavailable}" ;;
+            esac
+          fi
           echo "::error::policy-gate:${decided}"; exit "$code"
         fi
 
     - name: Signing key (written once, for this run only)
       id: key
-      if: steps.inputs.outputs.key-source == 'env'
+      if: inputs.mode != 'check' && steps.inputs.outputs.key-source == 'env'
       shell: bash
       run: |
         set -euo pipefail
@@ -421,6 +537,7 @@ runs:
 
     - name: sentomaru protect
       id: protect
+      if: inputs.mode != 'check'
       shell: bash
       env:
         LAUNCHER: ${{ steps.cli.outputs.launcher }}
@@ -489,7 +606,7 @@ runs:
 
     - name: Declare the build and send the SBOM
       id: declare
-      if: inputs.signing != 'private' && steps.protect.outputs.outcome != 'verified'
+      if: inputs.mode != 'check' && inputs.signing != 'private' && steps.protect.outputs.outcome != 'verified'
       shell: bash
       env:
         LAUNCHER: ${{ steps.cli.outputs.launcher }}
@@ -512,6 +629,7 @@ runs:
         echo "build-id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("buildId") or "")' "$OUT/declared.json")" >> "$GITHUB_OUTPUT"
 
     - name: Hand-off to the declare action (same job)
+      if: inputs.mode != 'check'
       shell: bash
       env:
         SCOPE: ${{ inputs.scope }}
@@ -529,7 +647,7 @@ runs:
         } >> "$GITHUB_ENV"
 
     - name: Attest the artifact with the SBOM
-      if: inputs.attest == 'true' && steps.protect.outputs.outcome != 'verified'
+      if: inputs.mode != 'check' && inputs.attest == 'true' && steps.protect.outputs.outcome != 'verified'
       uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
       with:
         subject-path: ${{ steps.protect.outputs.file }}
@@ -540,17 +658,26 @@ runs:
       shell: bash
       env:
         SCOPE: ${{ inputs.scope }}
+        MODE: ${{ inputs.mode }}
+        GATE_MODE: ${{ inputs.gate-mode }}
+        DRY_RUN_REPORT: ${{ steps.dry-run.outputs.report }}
+        POLICY_REPORT: ${{ steps.gate.outputs.report }}
         SIGNING: ${{ inputs.signing }}
         FILE: ${{ steps.protect.outputs.file }}
         OUTCOME: ${{ steps.protect.outputs.outcome }}
         BUILD_ID: ${{ steps.declare.outputs.build-id }}
-        PROFILE_SHA256: ${{ steps.profile.outputs.sha256 }}
+        PROFILE_SHA256: ${{ steps.profile.outputs.sha256 || steps.check-profile.outputs.sha256 }}
         KEY_SOURCE: ${{ steps.inputs.outputs.key-source }}
       run: |
         {
           echo "### Sentomaru Shield ($SCOPE)"
           echo
-          if [[ "$OUTCOME" == verified ]]; then
+          if [[ "${MODE:-protect}" == check ]]; then
+            echo "- **Verificação (\`mode: check\`)**: só o dry run e o portão de política (\`gate-mode: ${GATE_MODE:-enforce}\`). Nada foi protegido, assinado, declarado nem atestado, e a API do Sentomaru não foi chamada."
+            echo "- Perfil do repositório conferido: \`${PROFILE_SHA256:-}\`"
+            echo "- Relatório do dry run: \`${DRY_RUN_REPORT:-não gerado}\`"
+            echo "- Relatório do portão: \`${POLICY_REPORT:-não gerado}\`"
+          elif [[ "$OUTCOME" == verified ]]; then
             echo "- **Nada foi aplicado: verificado.** Todos os controles do perfil só conferem (\`checked\`); o app-file de entrada é o build registrado, sem artefato de saída, sem assinatura e sem attestation desta Action."
             echo "- Perfil conferido: \`${PROFILE_SHA256:-}\`"
             echo "- Falta: declarar o seu build final com \`e-bees-dev/sentomaru-shield/declare\` (como em \`signing: private\`)"

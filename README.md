@@ -156,6 +156,56 @@ O runner precisa da AWS CLI, que os runners hospedados do GitHub já têm.
 - A proteção pós-build de AAB está provada em testes e em dry run num app de laboratório, ainda não num aparelho com a
   CLI atual. A do APK está.
 
+## Verificação em pull request (`mode: check`)
+
+Em pull request o job não tem Environment nem credencial do Sentomaru. Com `mode: check`, a Action não pede o token
+OIDC, não precisa de `environment:` e não chama a API do Sentomaru: roda só o `sentomaru protect --dry-run` e o portão
+de política. Nada é protegido, assinado, declarado nem atestado.
+
+```yaml
+permissions:
+  contents: read      # sem id-token e sem attestations
+
+steps:
+  # ... o seu build de debug, que gera o APK ou o AAB ...
+  - uses: e-bees-dev/sentomaru-shield@<sha-do-commit>
+    id: shield
+    with:
+      scope: minha-org/meu-app/dev
+      app-file: app/build/outputs/bundle/debug/app-debug.aab
+      mode: check
+      gate-mode: warn
+      dry-run-profile: .sentomaru/protect-profile.json
+  - uses: actions/upload-artifact@<sha>
+    if: always()
+    with:
+      name: sentomaru-check
+      path: |
+        ${{ steps.shield.outputs.dry-run-report }}
+        ${{ steps.shield.outputs.policy-report }}
+```
+
+- **`mode`**: `protect` (padrão, o comportamento de sempre) ou `check`.
+- **`dry-run-profile`**: um arquivo de perfil de proteção do repositório. Vale só no `mode: check`, e lá é obrigatório:
+  o dry run e o portão leem esse arquivo, sem buscar nada no servidor. No `mode: protect` ele é ignorado e vale
+  `profile:`.
+- **APK ou AAB, de debug também.** O `check` não assina: `signing`, `keystore`, `key-alias`, a keystore em
+  `SENTOMARU_KEYSTORE_B64` e `pair` são ignorados.
+- **SBOM.** O portão precisa de um SBOM: a Action o gera no runner com `sentomaru sbom` (ou usa o `sbom:` que você
+  passar). Ele não é enviado ao Sentomaru.
+- **`gate-mode`**: `enforce` (padrão) reprova o passo quando o portão acha algo. Com `warn`, os achados (dependência
+  vulnerável, exceção vencida, SBOM sem componentes ou com componentes sem package URL) vão para o resumo do job e
+  como anotações de aviso, e o passo sai 0. Se o portão não chega a rodar, porque a instalação das dependências dele
+  falhou ou o OSV não respondeu, o `warn` também sai 0, com aviso e o motivo no resumo; no `enforce` isso reprova,
+  porque portão que não rodou não é portão aprovado. Erro da CLI (perfil inválido, artefato ausente) reprova nos dois
+  modos. `gate-mode` vale também no `mode: protect`.
+- **Relatórios.** O relatório do dry run fica em `<out>/dry-run/report.json` e o do portão em
+  `<out>/policy/policy-report.json` (`out`, padrão `build/sentomaru`). São gravados sempre que o passo chega a
+  produzi-los, inclusive quando o portão acha algo ou um passo depois falha. As saídas `dry-run-report` e
+  `policy-report` trazem os dois caminhos, para o `upload-artifact` com `if: always()`, como no exemplo.
+
+Em push da branch principal, use o modo de sempre (`mode: protect`, com `id-token: write` e o Environment).
+
 ## O que a Action faz
 
 1. Baixa a CLI e as ferramentas deste release e confere a atestação do GitHub contra a identidade deste repositório
@@ -175,7 +225,10 @@ O runner precisa da AWS CLI, que os runners hospedados do GitHub já têm.
 | `protected-file` | O artefato protegido (sem assinatura no modo `private`, e no `play` sem chave de upload) |
 | `build-id` | O id do build no registro do Shield (vazio no `private` até o `declare`) |
 | `profile-digest` | O SHA-256 do perfil de proteção aplicado |
-| `sbom-file` | O SBOM declarado |
+| `outcome` | `protected` (o protect gravou um artefato) ou `verified` (o perfil só confere: nada foi aplicado) |
+| `sbom-file` | O SBOM declarado (no `mode: check`, o SBOM que o portão leu, sem envio) |
+| `dry-run-report` | O caminho de `<out>/dry-run/report.json`, quando o dry run o gravou (também em falha) |
+| `policy-report` | O caminho de `<out>/policy/policy-report.json`, quando o portão o gravou (também com achados) |
 
 ## Sem GitHub, ou sem atestação
 
